@@ -38,6 +38,13 @@ public class ProcEnvUtil {
      * Reads the environment variables of another process by PID.
      */
     public static Optional<Map<String, String>> getEnvironmentVariablesFromPid(long pid) {
+        return getEnvironmentVariablesFromPid(pid, false);
+    }
+
+    /**
+     * Reads the environment variables of another process by PID.
+     */
+    public static Optional<Map<String, String>> getEnvironmentVariablesFromPid(long pid, boolean suppressErrors) {
         if (pid < 0 || pid > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("Invalid pid: " + pid);
         }
@@ -45,10 +52,10 @@ public class ProcEnvUtil {
         try {
             return Optional.of(getEnvironmentNative(pid));
         } catch (UnsupportedArchitectureException e) {
-            Jingle.log(Level.WARN, e.getMessage());
+            if (!suppressErrors) Jingle.log(Level.WARN, e.getMessage());
             return Optional.empty();
         } catch (Exception e) {
-            Jingle.logError("Failed to get environment variables via native method.", e);
+            if (!suppressErrors) Jingle.logError("Failed to get environment variables via native method.", e);
             return Optional.empty();
         }
     }

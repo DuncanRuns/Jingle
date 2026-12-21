@@ -6,7 +6,6 @@ import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.ptr.IntByReference;
-import com.sun.jna.win32.W32APIOptions;
 import org.apache.commons.exec.CommandLine;
 import org.jspecify.annotations.NonNull;
 import xyz.duncanruns.jingle.Jingle;
@@ -27,6 +26,13 @@ public class CommandLineUtil {
      * Reads the command line of another process by PID.
      */
     public static Optional<String> getCommandLineStringFromPid(long pid) {
+        return getCommandLineStringFromPid(pid, false);
+    }
+
+    /**
+     * Reads the command line of another process by PID.
+     */
+    public static Optional<String> getCommandLineStringFromPid(long pid, boolean suppressErrors) {
         if (pid < 0 || pid > 0xFFFFFFFFL) {
             throw new IllegalArgumentException("Invalid pid: " + pid);
         }
@@ -34,11 +40,11 @@ public class CommandLineUtil {
         try {
             return Optional.of(getCommandLineNative(pid)).map(EMPTIER);
         } catch (Exception e) {
-            Jingle.logError("Failed to get command line via native method.", e);
+            if (!suppressErrors) Jingle.logError("Failed to get command line via native method.", e);
             try {
                 return Optional.ofNullable(PowerShellUtil.execute(String.format("(Get-CimInstance Win32_Process -Filter 'ProcessId = %d').CommandLine", pid))).map(EMPTIER);
             } catch (PowerShellExecutionException | IOException e1) {
-                Jingle.logError("Failed to get command line via powershell.", e1);
+                if (!suppressErrors) Jingle.logError("Failed to get command line via powershell.", e1);
                 return Optional.empty();
             }
         }
@@ -126,11 +132,15 @@ public class CommandLineUtil {
     }
 
     public static Optional<CommandLineArgs> getCommandLineArgs(long pid) {
+        return getCommandLineArgs(pid, false);
+    }
+
+    public static Optional<CommandLineArgs> getCommandLineArgs(long pid, boolean suppressErrors) {
         try {
             return getCommandLineStringFromPid(pid)
                     .map(CommandLineUtil::getCommandLineArgs);
         } catch (Exception e) {
-            Jingle.logError("Failed to process command line arguments.", e);
+            if (!suppressErrors) Jingle.logError("Failed to process command line arguments.", e);
             return Optional.empty();
         }
     }
