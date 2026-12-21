@@ -7,6 +7,7 @@ import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.ptr.IntByReference;
+import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.NonNull;
 import xyz.duncanruns.jingle.Jingle;
 import xyz.duncanruns.jingle.win32.NtDll;
@@ -43,6 +44,9 @@ public class ProcEnvUtil {
 
         try {
             return Optional.of(getEnvironmentNative(pid));
+        } catch (UnsupportedArchitectureException e) {
+            Jingle.log(Level.WARN, e.getMessage());
+            return Optional.empty();
         } catch (Exception e) {
             Jingle.logError("Failed to get environment variables via native method.", e);
             return Optional.empty();
@@ -57,6 +61,15 @@ public class ProcEnvUtil {
             throw new IllegalStateException("OpenProcess failed for pid " + pid + " (Win32 error " + err + ")");
         }
         try {
+            if (Native.POINTER_SIZE != 8) {
+                throw new UnsupportedArchitectureException(
+                        "32-bit Jingle or Minecraft processes are unsupported. Run Jingle and Minecraft as 64-bit processes.");
+            }
+            IntByReference isWow64 = new IntByReference();
+            if (Kernel32.INSTANCE.IsWow64Process(process, isWow64) && isWow64.getValue() != 0) {
+                throw new UnsupportedArchitectureException(
+                        "32-bit Minecraft process " + pid + " is unsupported. Run Minecraft as a 64-bit process.");
+            }
             return queryEnvironment(process, pid);
         } finally {
             Kernel32.INSTANCE.CloseHandle(process);
@@ -86,7 +99,7 @@ public class ProcEnvUtil {
 
         // ProcessParameters -> Environment pointer and size
         long envAddr = readPointerSized(process, paramsAddr + PARAMS_OFFSET_ENVIRONMENT, pid);
-        long envSize = readPointerSized(process, paramsAddr + PARAMS_OFFSET_ENVIRONMENT_SIZE, pid);
+        long envSize = readInt(process, paramsAddr + PARAMS_OFFSET_ENVIRONMENT_SIZE, pid);
         if (envAddr == 0 || envSize <= 0) {
             return new LinkedHashMap<>();
         }
@@ -123,6 +136,12 @@ public class ProcEnvUtil {
         return Native.POINTER_SIZE == 8 ? buffer.getLong(0) : buffer.getInt(0) & 0xFFFFFFFFL;
     }
 
+    private static long readInt(HANDLE process, long address, long pid) {
+        Memory buffer = new Memory(Integer.BYTES);
+        readMemory(process, new Pointer(address), buffer, Integer.BYTES, pid);
+        return buffer.getInt(0) & 0xFFFFFFFFL;
+    }
+
     private static void readMemory(HANDLE process, long address, Memory out, int size, long pid) {
         readMemory(process, new Pointer(address), out, size, pid);
     }
@@ -133,6 +152,12 @@ public class ProcEnvUtil {
         if (!ok || bytesRead.getValue() != size) {
             int err = Kernel32.INSTANCE.GetLastError();
             throw new IllegalStateException("ReadProcessMemory failed for pid " + pid + " (Win32 error " + err + ")");
+        }
+    }
+
+    private static class UnsupportedArchitectureException extends IllegalStateException {
+        private UnsupportedArchitectureException(String message) {
+            super(message);
         }
     }
 }

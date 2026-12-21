@@ -46,7 +46,7 @@ public class CommandLineUtil {
 
     private static @NonNull String getCommandLineNative(long pid) {
         HANDLE process = Kernel32.INSTANCE.OpenProcess(
-                WinNT.PROCESS_QUERY_LIMITED_INFORMATION, false, (int) pid);
+                WinNT.PROCESS_QUERY_LIMITED_INFORMATION | WinNT.PROCESS_VM_READ, false, (int) pid);
         if (process == null) {
             int err = Kernel32.INSTANCE.GetLastError();
             throw new IllegalStateException("OpenProcess failed for pid " + pid + " (Win32 error " + err + ")");
@@ -62,6 +62,7 @@ public class CommandLineUtil {
     private static final int STATUS_BUFFER_OVERFLOW = 0x80000005;
     private static final int STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
     private static final int STATUS_BUFFER_TOO_SMALL = 0xC0000023;
+    private static final int MAX_COMMAND_LINE_BYTES = 16 * 1024 * 1024;
 
     private static String queryCommandLine(HANDLE process, long pid) {
         int size = 1024;
@@ -87,7 +88,21 @@ public class CommandLineUtil {
             if (lengthBytes == 0 || chars == null) {
                 return "";
             }
-            return new String(chars.getCharArray(0, lengthBytes / 2));
+            if ((lengthBytes & 1) != 0) {
+                throw new IllegalStateException("Invalid odd-length command line for pid " + pid);
+            }
+            if (lengthBytes > MAX_COMMAND_LINE_BYTES) {
+                throw new IllegalStateException("Implausible command line length " + lengthBytes + " for pid " + pid);
+            }
+
+            Memory commandLine = new Memory(lengthBytes);
+            IntByReference bytesRead = new IntByReference();
+            boolean ok = Kernel32.INSTANCE.ReadProcessMemory(process, chars, commandLine, lengthBytes, bytesRead);
+            if (!ok || bytesRead.getValue() != lengthBytes) {
+                int err = Kernel32.INSTANCE.GetLastError();
+                throw new IllegalStateException("ReadProcessMemory failed for pid " + pid + " (Win32 error " + err + ")");
+            }
+            return new String(commandLine.getCharArray(0, lengthBytes / 2));
         }
         throw new IllegalStateException("Could not size command line buffer for pid " + pid);
     }
