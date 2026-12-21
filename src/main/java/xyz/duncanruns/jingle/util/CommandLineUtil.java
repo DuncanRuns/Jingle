@@ -1,5 +1,6 @@
 package xyz.duncanruns.jingle.util;
 
+import com.github.tuupertunut.powershelllibjava.PowerShellExecutionException;
 import com.sun.jna.*;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinNT;
@@ -7,129 +8,88 @@ import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.win32.W32APIOptions;
 import org.apache.commons.exec.CommandLine;
+import org.jspecify.annotations.NonNull;
+import xyz.duncanruns.jingle.Jingle;
+import xyz.duncanruns.jingle.win32.NtDll;
 
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.*;
+import java.util.function.Function;
 
 /**
  * Utility for reading command line arguments of another process by PID.
  * Based on ProcEnvUtil but reads command line instead of environment variables.
  */
 public class CommandLineUtil {
-
-    // NtQueryInformationProcess constant
-    private static final int ProcessBasicInformation = 0;
-
-    // Offsets for 64-bit Windows 10+
-    private static final int PEB_OFFSET_ProcessParameters = 0x20;
-    private static final int RTL_USER_PROCESS_PARAMETERS_OFFSET_CommandLine = 0x70;
-
-    // Max command line size (32 KB should be enough)
-    private static final int MAX_CMDLINE_SIZE = 32 * 1024;
+    private static final Function<@NonNull String, String> EMPTIER = s -> s.trim().isEmpty() ? null : s;
 
     /**
      * Reads the command line of another process by PID.
      */
-    public static String getCommandLineStringFromPid(int pid) throws Exception {
-        HANDLE process = Kernel32.INSTANCE.OpenProcess(
-                WinNT.PROCESS_QUERY_INFORMATION | WinNT.PROCESS_VM_READ,
-                false,
-                pid
-        );
-        if (process == null) {
-            throw new IllegalStateException("Failed to open process " + pid + ": " +
-                    Kernel32.INSTANCE.GetLastError());
+    public static Optional<String> getCommandLineStringFromPid(long pid) {
+        if (pid < 0 || pid > 0xFFFFFFFFL) {
+            throw new IllegalArgumentException("Invalid pid: " + pid);
         }
 
         try {
-            // Query basic info (gives us PEB address)
-            PROCESS_BASIC_INFORMATION pbi = new PROCESS_BASIC_INFORMATION();
-            IntByReference retLen = new IntByReference();
-
-            int status = Ntdll.INSTANCE.NtQueryInformationProcess(
-                    process,
-                    ProcessBasicInformation,
-                    pbi,
-                    pbi.size(),
-                    retLen
-            );
-            if (status != 0) {
-                throw new IllegalStateException("NtQueryInformationProcess failed: " + status);
+            return Optional.of(getCommandLineNative(pid)).map(EMPTIER);
+        } catch (Exception e) {
+            Jingle.logError("Failed to get command line via native method.", e);
+            try {
+                return Optional.ofNullable(PowerShellUtil.execute(String.format("(Get-CimInstance Win32_Process -Filter 'ProcessId = %d').CommandLine", pid))).map(EMPTIER);
+            } catch (PowerShellExecutionException | IOException e1) {
+                Jingle.logError("Failed to get command line via powershell.", e1);
+                return Optional.empty();
             }
+        }
+    }
 
-            Pointer pebAddress = pbi.PebBaseAddress;
-
-            // Read pointer to ProcessParameters from PEB
-            Pointer processParametersAddress = readPointer(process, pebAddress.share(PEB_OFFSET_ProcessParameters));
-
-            // Read UNICODE_STRING structure for CommandLine
-            UNICODE_STRING cmdLineUnicodeString = new UNICODE_STRING();
-            IntByReference bytesRead = new IntByReference();
-
-            boolean ok = Kernel32.INSTANCE.ReadProcessMemory(
-                    process,
-                    processParametersAddress.share(RTL_USER_PROCESS_PARAMETERS_OFFSET_CommandLine),
-                    cmdLineUnicodeString.getPointer(),
-                    cmdLineUnicodeString.size(),
-                    bytesRead
-            );
-            if (!ok) {
-                throw new IllegalStateException("ReadProcessMemory (UNICODE_STRING) failed: " +
-                        Kernel32.INSTANCE.GetLastError());
-            }
-            cmdLineUnicodeString.read();
-
-            // Read the actual command line string
-            if (cmdLineUnicodeString.Buffer == null || cmdLineUnicodeString.Length <= 0) {
-                return "";
-            }
-
-            Memory buffer = new Memory(Math.min(cmdLineUnicodeString.Length, MAX_CMDLINE_SIZE));
-            ok = Kernel32.INSTANCE.ReadProcessMemory(
-                    process,
-                    cmdLineUnicodeString.Buffer,
-                    buffer,
-                    (int) buffer.size(),
-                    bytesRead
-            );
-            if (!ok) {
-                throw new IllegalStateException("ReadProcessMemory (command line) failed: " +
-                        Kernel32.INSTANCE.GetLastError());
-            }
-
-            byte[] data = buffer.getByteArray(0, bytesRead.getValue());
-            return new String(data, StandardCharsets.UTF_16LE);
-
+    private static @NonNull String getCommandLineNative(long pid) {
+        HANDLE process = Kernel32.INSTANCE.OpenProcess(
+                WinNT.PROCESS_QUERY_LIMITED_INFORMATION, false, (int) pid);
+        if (process == null) {
+            int err = Kernel32.INSTANCE.GetLastError();
+            throw new IllegalStateException("OpenProcess failed for pid " + pid + " (Win32 error " + err + ")");
+        }
+        try {
+            return queryCommandLine(process, pid);
         } finally {
             Kernel32.INSTANCE.CloseHandle(process);
         }
     }
 
-    /**
-     * Helper to read a pointer-sized value from another process.
-     */
-    private static Pointer readPointer(HANDLE process, Pointer address) {
-        Memory buffer = new Memory(Native.POINTER_SIZE);
-        IntByReference bytesRead = new IntByReference();
+    private static final int PROCESS_COMMAND_LINE_INFORMATION = 60;
+    private static final int STATUS_BUFFER_OVERFLOW = 0x80000005;
+    private static final int STATUS_INFO_LENGTH_MISMATCH = 0xC0000004;
+    private static final int STATUS_BUFFER_TOO_SMALL = 0xC0000023;
 
-        boolean ok = Kernel32.INSTANCE.ReadProcessMemory(
-                process,
-                address,
-                buffer,
-                (int) buffer.size(),
-                bytesRead
-        );
+    private static String queryCommandLine(HANDLE process, long pid) {
+        int size = 1024;
+        IntByReference needed = new IntByReference();
 
-        if (!ok || bytesRead.getValue() != buffer.size()) {
-            throw new IllegalStateException("ReadProcessMemory (pointer) failed: " +
-                    Kernel32.INSTANCE.GetLastError());
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Memory buffer = new Memory(size);
+            int status = NtDll.INSTANCE.NtQueryInformationProcess(
+                    process, PROCESS_COMMAND_LINE_INFORMATION, buffer, size, needed);
+
+            if (status == STATUS_BUFFER_OVERFLOW
+                    || status == STATUS_INFO_LENGTH_MISMATCH
+                    || status == STATUS_BUFFER_TOO_SMALL) {
+                size = Math.max(needed.getValue(), size * 2);
+                continue;
+            }
+            if (status < 0) {
+                throw new IllegalStateException(String.format("NtQueryInformationProcess failed for pid %d (NTSTATUS 0x%08X)", pid, status));
+            }
+
+            int lengthBytes = buffer.getShort(0) & 0xFFFF;
+            Pointer chars = buffer.getPointer(Native.POINTER_SIZE); // Buffer is pointer-aligned
+            if (lengthBytes == 0 || chars == null) {
+                return "";
+            }
+            return new String(chars.getCharArray(0, lengthBytes / 2));
         }
-
-        long value = (Native.POINTER_SIZE == 8)
-                ? buffer.getLong(0)
-                : buffer.getInt(0) & 0xFFFFFFFFL;
-
-        return new Pointer(value);
+        throw new IllegalStateException("Could not size command line buffer for pid " + pid);
     }
 
     public static Map<String, String> extractOptions(List<String> args) {
@@ -150,9 +110,14 @@ public class CommandLineUtil {
         return outOptions;
     }
 
-    public static CommandLineArgs getCommandLineArgs(int pid) throws Exception {
-        String cmdLineStr = getCommandLineStringFromPid(pid);
-        return getCommandLineArgs(cmdLineStr);
+    public static Optional<CommandLineArgs> getCommandLineArgs(long pid) {
+        try {
+            return getCommandLineStringFromPid(pid)
+                    .map(CommandLineUtil::getCommandLineArgs);
+        } catch (Exception e) {
+            Jingle.logError("Failed to process command line arguments.", e);
+            return Optional.empty();
+        }
     }
 
     public static CommandLineArgs getCommandLineArgs(String cmdLineStr) {
@@ -160,52 +125,8 @@ public class CommandLineUtil {
         return new CommandLineArgs(commandLine.getArguments());
     }
 
-    // Ntdll interface
-    public interface Ntdll extends Library {
-        Ntdll INSTANCE = Native.load("Ntdll", Ntdll.class, W32APIOptions.UNICODE_OPTIONS);
-
-        int NtQueryInformationProcess(HANDLE processHandle,
-                                      int processInformationClass,
-                                      Structure processInformation,
-                                      int processInformationLength,
-                                      IntByReference returnLength);
-    }
-
-    // Structure for PROCESS_BASIC_INFORMATION (simplified)
-    public static class PROCESS_BASIC_INFORMATION extends Structure {
-        public Pointer Reserved1;
-        public Pointer PebBaseAddress;
-        public Pointer Reserved2_0;
-        public Pointer Reserved2_1;
-        public Pointer UniqueProcessId;
-        public Pointer Reserved3;
-
-        @Override
-        protected List<String> getFieldOrder() {
-            return Arrays.asList(
-                    "Reserved1",
-                    "PebBaseAddress",
-                    "Reserved2_0",
-                    "Reserved2_1",
-                    "UniqueProcessId",
-                    "Reserved3"
-            );
-        }
-    }
-
-    // UNICODE_STRING structure
-    public static class UNICODE_STRING extends Structure {
-        public short Length;
-        public short MaximumLength;
-        public Pointer Buffer;
-
-        @Override
-        protected List<String> getFieldOrder() {
-            return Arrays.asList("Length", "MaximumLength", "Buffer");
-        }
-    }
-
     public static class CommandLineArgs {
+        public static final CommandLineArgs EMPTY = new CommandLineArgs(new String[0]);
         public final List<String> args;
         public final Map<String, String> options;
 
@@ -222,7 +143,7 @@ public class CommandLineUtil {
         }
 
         public String getOption(String optionName) {
-            return this.options.get(optionName);
+            return this.options.getOrDefault(optionName, null);
         }
 
         @Override

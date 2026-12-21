@@ -4,6 +4,8 @@ import com.github.tuupertunut.powershelllibjava.PowerShellExecutionException;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.apache.logging.log4j.Level;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import xyz.duncanruns.jingle.Jingle;
 import xyz.duncanruns.jingle.util.*;
 import xyz.duncanruns.jingle.util.CommandLineUtil.CommandLineArgs;
@@ -32,70 +34,57 @@ public class InstanceInfo {
      * @param pid the pid of the Minecraft instance
      * @return the extracted instance info of the Minecraft instance
      */
-    public static InstanceInfo getInstanceInfoFromHwnd(int pid) {
+    public static Optional<InstanceInfo> getInstanceInfoFromHwnd(int pid) {
         Jingle.log(Level.DEBUG, "InstanceInfo: getting info from " + pid);
 
-        /*
-         * Get environment variables, or keep an empty map if it fails
-         * Get command line via JNA, or via powershell if it fails, or keep null if it fails
-         * If no command line and no environment variables, return null
-         * Get instance path via environment variables, or via command line if it fails (first try gameDir then Djava.library.path), return null if it all fails
-         * Get version via environment variables, or via command line if it fails, or via mmc-pack.json if it fails, or via game.json if it fails, or default to 1.16.1 if it all fails
-         */
-        Map<String, String> environmentVariables;
-        try {
-            environmentVariables = ProcEnvUtil.getEnvironmentVariables(pid);
-            Jingle.log(Level.DEBUG, "InstanceInfo: Found environment variables.");
-        } catch (Exception e) {
-            Jingle.log(Level.ERROR, "Failed to get environment variables: " + ExceptionUtil.toDetailedString(e));
-            environmentVariables = Collections.emptyMap();
-        }
-        String commandLine;
-        try {
-            commandLine = CommandLineUtil.getCommandLineStringFromPid(pid);
-            if (commandLine.trim().isEmpty()) {
-                commandLine = null;
-            } else {
-                commandLine = commandLine.trim();
-                Jingle.log(Level.DEBUG, "InstanceInfo: Found command line (" + commandLine.length() + " chars).");
-            }
-        } catch (Exception e) {
-            Jingle.log(Level.ERROR, "Failed to get command line: " + ExceptionUtil.toDetailedString(e));
-            commandLine = null;
-        }
-        if (commandLine == null) {
-            try {
-                commandLine = getCommandLinePS(pid);
-                if (commandLine != null && !commandLine.trim().isEmpty()) {
-                    Jingle.log(Level.DEBUG, "InstanceInfo: Found command line (" + commandLine.length() + " chars).");
-                } else {
-                    commandLine = null;
-                }
-            } catch (Exception e) {
-                Jingle.log(Level.ERROR, "Failed to get command line via powershell: " + ExceptionUtil.toDetailedString(e));
-            }
-        }
-        if (commandLine == null && environmentVariables.isEmpty()) {
-            return null;
-        }
-        CommandLineArgs commandLineArgs;
-        try {
-            commandLineArgs = CommandLineUtil.getCommandLineArgs(commandLine);
-        } catch (Exception e) {
-            Jingle.log(Level.ERROR, "Failed to parse command line: " + ExceptionUtil.toDetailedString(e));
-            return null;
+        Map<String, String> environmentVariables = ProcEnvUtil.getEnvironmentVariablesFromPid(pid).orElse(Collections.emptyMap());
+        CommandLineArgs commandLineArgs = CommandLineUtil.getCommandLineArgs(pid).orElse(CommandLineArgs.EMPTY);
+
+        if (environmentVariables.isEmpty() && commandLineArgs.args.isEmpty()) {
+            return Optional.empty();
         }
 
+        Path instancePath = getInstancePath(environmentVariables, commandLineArgs);
+        if (instancePath == null) return Optional.empty();
+
+        String versionString = getVersionString(environmentVariables, commandLineArgs, instancePath);
+
+        return Optional.of(new InstanceInfo(versionString, instancePath));
+
+    }
+
+    private static String getVersionString(Map<String, String> environmentVariables, CommandLineArgs commandLineArgs, Path instancePath) {
+        String versionString = null;
+        for (VersionProvider versionProvider : getVersionProviders(environmentVariables, commandLineArgs, instancePath)) {
+            Optional<String> versionAttempt = versionProvider.getVersion();
+            if (versionAttempt.isPresent()) {
+                if (!isValidMCVersion(versionAttempt.get())) {
+                    Jingle.log(Level.DEBUG, "InstanceInfo: Found invalid version from " + versionProvider.getName() + " (" + versionAttempt.get() + ").");
+                    continue;
+                }
+                versionString = versionAttempt.get();
+                Jingle.log(Level.DEBUG, "InstanceInfo: Found version from " + versionProvider.getName() + " (" + versionString + ").");
+                break;
+            }
+        }
+        if (versionString == null) {
+            Jingle.log(Level.DEBUG, "InstanceInfo: Defaulting to 1.16.1.");
+            versionString = "1.16.1";
+        }
+        return versionString;
+    }
+
+    private static @Nullable Path getInstancePath(Map<String, String> environmentVariables, CommandLineArgs commandLineArgs) {
         Path instancePath = Optional.ofNullable(environmentVariables.getOrDefault("INST_MC_DIR", null)).map(Paths::get).orElse(null);
         if (instancePath != null) {
             Jingle.log(Level.DEBUG, "InstanceInfo: Found instance path from environment variables.");
         } else {
-            instancePath = Optional.ofNullable(commandLineArgs.options.getOrDefault("gameDir", null)).map(Paths::get).orElse(null);
+            instancePath = Optional.ofNullable(commandLineArgs.getOption("gameDir")).map(Paths::get).orElse(null);
             if (instancePath != null) {
                 Jingle.log(Level.DEBUG, "InstanceInfo: Found instance path from command line.");
             } else {
                 // Djava.library.path
-                Path libraryPath = Optional.ofNullable(commandLineArgs.options.getOrDefault("Djava.library.path", null)).map(Paths::get).orElse(null);
+                Path libraryPath = Optional.ofNullable(commandLineArgs.getOption("Djava.library.path")).map(Paths::get).orElse(null);
                 if (libraryPath == null) {
                     return null;
                 }
@@ -114,34 +103,13 @@ public class InstanceInfo {
                 }
             }
         }
-
-
-        String versionString = null;
-        for (VersionProvider versionProvider : getVersionProviders(environmentVariables, commandLineArgs, instancePath)) {
-            Optional<String> versionAttempt = versionProvider.getVersion();
-            if (versionAttempt.isPresent()) {
-                if (!isValidMCVersion(versionAttempt.get())) {
-                    Jingle.log(Level.DEBUG, "InstanceInfo: Found invalid version from " + versionProvider.getName() + " (" + versionAttempt.get() + ").");
-                    continue;
-                }
-                versionString = versionAttempt.get();
-                Jingle.log(Level.DEBUG, "InstanceInfo: Found version from " + versionProvider.getName() + " (" + versionString + ").");
-                break;
-            }
-        }
-        if (versionString == null) {
-            Jingle.log(Level.DEBUG, "InstanceInfo: Defaulting to 1.16.1.");
-            versionString = "1.16.1";
-        }
-
-        return new InstanceInfo(versionString, instancePath);
-
+        return instancePath;
     }
 
     private static List<VersionProvider> getVersionProviders(Map<String, String> environmentVariables, CommandLineArgs commandLineArgs, Path instancePath) {
         return Arrays.asList(
                 new VersionProvider(() -> Optional.ofNullable(environmentVariables.getOrDefault("INST_MC_VER", null)), "environment variables"),
-                new VersionProvider(() -> Optional.ofNullable(commandLineArgs.options.getOrDefault("version", null)).map(InstanceInfo::cleanVanillaVersion), "command line"),
+                new VersionProvider(() -> Optional.ofNullable(commandLineArgs.getOption("version")).map(InstanceInfo::cleanVanillaVersion), "command line"),
                 new VersionProvider(() -> getVersionFromMMCPack(instancePath), "mmc-pack.json"),
                 new VersionProvider(() -> getVersionWithGameJson(instancePath), "game.json")
         );

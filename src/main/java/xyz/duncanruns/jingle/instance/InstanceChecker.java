@@ -75,13 +75,13 @@ public final class InstanceChecker {
             if (QUERIED_PIDS.contains(pid)) continue;
 
             expensiveCounter.incrementAndGet();
-            InstanceInfo instanceInfoFromHwnd = InstanceInfo.getInstanceInfoFromHwnd(pid);
-            if (instanceInfoFromHwnd == null) {
+            Optional<InstanceInfo> instanceInfoOpt = InstanceInfo.getInstanceInfoFromHwnd(pid);
+            if (!instanceInfoOpt.isPresent()) {
                 QUERIED_PIDS.add(pid);
                 Jingle.log(Level.WARN, "Found a process with a matching Minecraft window, but couldn't obtain instance info.");
                 continue;
             }
-            OpenedInstance instance = OpenedInstance.getInstanceFromOther(instanceInfoFromHwnd, pid);
+            OpenedInstance instance = OpenedInstance.getInstanceFromOther(instanceInfoOpt.get(), pid);
             instance.checkWindow(minecraftHwnd);
             INSTANCES.add(instance);
         }
