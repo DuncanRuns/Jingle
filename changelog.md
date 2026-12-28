@@ -37,6 +37,9 @@ Changes in v2.0.0:
   again?" prompt, allowing for Jingle to be added as a pre-launch command for instances in various launchers
 - Added `Clipboard Reset` as a default script, which copies a customizable text to clipboard when entering a new world
     - Uses the new `clipboard` lua library, which includes functions `set(string)` and `get()`
+- Fixed already-opened program detection in Launch Programs plugin for Windows 11
+    - Specifically, replaced usage of WMIC with PowerShell. It's possible this causes the feature to stop working with a
+      faulty PowerShell installation
 
 Changes in v1.3.0:
 
