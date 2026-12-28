@@ -52,6 +52,7 @@ public class JingleOptions {
     public boolean usePreReleases = Jingle.VERSION.contains("+pre");
     public String lastCheckedVersion = "";
     public boolean minimizeToTray = false;
+    public boolean startMinimized = false;
     public int[] lastPosition = new int[]{50, 50};
     public int[] lastSize = new int[]{600, 400};
 
