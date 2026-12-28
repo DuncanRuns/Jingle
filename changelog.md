@@ -40,6 +40,8 @@ Changes in v2.0.0:
 - Fixed already-opened program detection in Launch Programs plugin for Windows 11
     - Specifically, replaced usage of WMIC with PowerShell. It's possible this causes the feature to stop working with a
       faulty PowerShell installation
+- Added `Start Minimized` option
+    - Combining with `Minimize to Tray` works as expected
 
 Changes in v1.3.0:
 
