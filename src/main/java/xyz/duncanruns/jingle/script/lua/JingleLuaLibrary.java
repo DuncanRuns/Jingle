@@ -17,7 +17,7 @@ import xyz.duncanruns.jingle.util.*;
 import xyz.duncanruns.jingle.win32.User32;
 import xyz.duncanruns.jingle.win32.Win32Con;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 import javax.swing.*;
 import java.awt.*;
 import java.util.ArrayList;

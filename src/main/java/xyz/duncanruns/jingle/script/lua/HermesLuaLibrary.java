@@ -5,7 +5,7 @@ import org.luaj.vm2.LuaValue;
 import xyz.duncanruns.jingle.script.HermesScriptRelay;
 import xyz.duncanruns.jingle.script.ScriptFile;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 
 @SuppressWarnings("unused")
 public class HermesLuaLibrary extends LuaLibrary {

@@ -15,7 +15,7 @@ import xyz.duncanruns.jingle.packaging.Packaging;
 import xyz.duncanruns.jingle.script.ScriptStuff;
 import xyz.duncanruns.jingle.util.*;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 import javax.swing.*;
 import javax.swing.Timer;
 import javax.swing.border.TitledBorder;

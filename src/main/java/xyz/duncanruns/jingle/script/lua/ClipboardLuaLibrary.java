@@ -4,7 +4,7 @@ import org.luaj.vm2.Globals;
 import xyz.duncanruns.jingle.Jingle;
 import xyz.duncanruns.jingle.script.ScriptFile;
 
-import javax.annotation.Nullable;
+import org.jetbrains.annotations.Nullable;
 import java.awt.*;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
